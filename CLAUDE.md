@@ -143,6 +143,55 @@ the user still wants it before diving into Phase 4 CDC work.
 
 **Phase 4 — CDC Ingestion (next)**
 
+### 2026-07-02 — Two new teaching notebooks + a Phase 4d plan correction
+
+Not a Phase 4 sub-phase itself — supplementary teaching material requested directly, plus a
+real correction to the Phase 4d plan that one of the notebooks surfaced.
+
+**`notebooks/02_schema_registry_and_kafka_consumer.ipynb`** (Schema Registry REST API +
+building an `AvroDeserializer`-based consumer from scratch) shipped, then got a same-day fix:
+the user hit `ConnectionRefusedError` running it from the VS Code Dev Container. Root cause
+(confirmed via `docker inspect`/`docker network inspect`): the Dev Container and the Phase 4
+Compose stack are on different Docker networks, so `localhost` inside the Dev Container means
+the Dev Container itself, not the host. Fixed with a `_resolve_docker_host()` helper that probes
+`localhost` then `host.docker.internal` (verified reachable from inside the Dev Container) and
+uses whichever connects — re-executed from host Python afterward to confirm no regression.
+Also documented a real gap: the Dev Container has no `simulator/requirements.txt` installed
+(Phase 2a only set it up for dbt), needed since the notebook's burst-generation cell spawns
+`python -m simulator.main` directly.
+
+**`notebooks/03_new_event_provider_avro_producer.ipynb`** (new) — the producer-side companion:
+designing an Avro schema from scratch (including an `enum` type), explicit topic creation via
+`AdminClient`, explicit schema registration, `AvroSerializer` (contrasted with `AvroDeserializer`
+— serializing needs the schema up front, deserializing doesn't), async production semantics
+(`on_delivery`, `poll()` vs `flush()`), a full produce→consume round-trip check, and a schema
+evolution sandbox exercising both an accepted and (after two rewrites — see below) a genuinely
+rejected change.
+
+**A real finding, not just a bug:** the first "rejected change" example (dropping a required
+field with no default) was accepted, not rejected. Root cause is a genuine Avro semantics point,
+not a config error — under `BACKWARD` compatibility, a reader on a *smaller* schema never looks
+for a field it doesn't declare, so removing a field is always safe regardless of whether it had
+a default. What actually breaks `BACKWARD` compatibility: adding a required field with **no**
+default, or an incompatible type change — both verified empirically and now the notebook's
+actual "rejected" example. This directly contradicts **Phase 4d's existing plan text**, which
+listed "drop an existing column" as an example breaking change against the live `orders` table —
+fixed in `SPEC.md` and `lessons/phase-4/phase-4-plan.md` (erratum note, ADR-024 itself untouched;
+this is a factual correction to execution planning, not a reopened decision).
+
+**Also fixed mid-build:** the notebook's schema-evolution examples were initially cross-
+contaminated by earlier manual `curl` testing against the same demo topic/subject (accumulated
+versions made "latest" and "earliest" both unreliable across reruns). Fixed by suffixing the
+demo topic with a random ID per run (`demo.payment_provider_events.<8 hex chars>`) so every
+execution is fully isolated — no dependency on what a previous run left behind. Confirmed clean
+end-to-end: `Missing: 0`, `Latest schema id: matches section 3: True`, one accepted evolution
+(`is_compatible: True`), one correctly rejected evolution (`HTTP 409`,
+`READER_FIELD_MISSING_DEFAULT_VALUE`).
+
+Both notebooks executed end-to-end with zero cell errors before being committed — not written
+speculatively. No new ADRs; the SPEC.md fix is an erratum on execution planning, not a reopened
+decision.
+
 ### 2026-07-01 — Phase 4 lesson plan authored (SPEC.md rewrite)
 
 **No code changes this session — planning only.** `SPEC.md`'s Phase 4 section was rewritten
