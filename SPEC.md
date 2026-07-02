@@ -878,9 +878,16 @@ distribution consistent with `compression_ratio`-scaled transition delays.
 1. **Accepted change:** `ALTER TABLE orders ADD COLUMN gift_wrap BOOLEAN;` in Postgres. Confirm
    the registry accepts the new Avro schema version under `BACKWARD` compatibility (new field is
    nullable) and the consumer from 4c keeps deserializing without a redeploy.
-2. **Rejected change:** attempt a breaking change (e.g., `ALTER TABLE orders ALTER COLUMN
-   total_amount TYPE TEXT;` or drop an existing column). Confirm the registry rejects the write
-   under `BACKWARD` compatibility.
+2. **Rejected change:** attempt a breaking change — retype an existing column incompatibly, e.g.
+   `ALTER TABLE orders ALTER COLUMN total_amount TYPE TEXT;`. Confirm the registry rejects the
+   write under `BACKWARD` compatibility.
+   > **Erratum:** this step previously also listed "drop an existing column" as an alternative
+   > breaking-change example. It isn't one — `notebooks/03_new_event_provider_avro_producer.ipynb`
+   > proved this empirically: removing a field is always `BACKWARD`-safe, because a reader on the
+   > new (smaller) schema simply never looks for a field it doesn't declare, regardless of
+   > whether that field is still present in older data. What actually breaks `BACKWARD`
+   > compatibility is a new schema *requiring* something old data doesn't have — adding a
+   > required column with no default, or an incompatible type change like the one above.
 3. Re-run `validate_cdc_reconciliation.py` after the accepted change — proves the pipeline is
    still correctly landing state (not just that the registry accepted the schema) with the new
    column flowing through end to end.
