@@ -19,7 +19,7 @@ Read in order:
 
 1. `DECISIONS.md` — entries tagged `[cdc]` or `[pipeline]`
 2. `SPEC.md` — Phase 4 section in full detail
-3. `simulator/schema.sql` — source table definitions (PKs, data types)
+3. `simulator/db.py` — source table DDL is inline in the `_DDL` list, not a separate schema.sql
 4. `snowflake_setup/setup.sql` — RAW schema structure and target table definitions
 5. Any existing consumer code in the project
 
@@ -61,11 +61,13 @@ Debezium change events have this structure — handle all fields:
 |-------|-----------|
 | `orders` | Status lifecycle changes — primary CDC target |
 | `order_items` | Quantity/price corrections |
-| `returns` | New returns created post-delivery |
 | `payments` | Payment status updates |
-| `inventory` | Stock level changes |
 
-`customers` and `products` are CDC-captured but handled via dbt snapshots (SCD Type 2) — the consumer lands them in RAW; dbt handles the historization.
+Erratum (SPEC.md Phase 4 header, corrected Phase 4a/4b): earlier drafts of this table listed
+`returns` and `inventory` here — neither has a physical Postgres table. A return is
+`orders.order_state = 'returned'` plus a row in `order_events`; inventory tracking is out of
+scope (ADR-017). `customers` and `products` are CDC-captured but handled via dbt snapshots
+(SCD Type 2) — the consumer lands them in RAW; dbt handles the historization.
 
 ## Handoff Protocol
 

@@ -122,10 +122,13 @@ See `docs/SIMULATOR_REALISM_LEVERS.md` for full spec.
 
 ### Phase 3 residual items (not blocking Phase 4, but worth clearing)
 See the 2026-07-01 session note above for full context.
-- Confirm Phase 3d full-refresh baseline was run against prod (`dbt run --select fct_orders
-  fct_payments fct_returns --full-refresh --target prod`)
-- Confirm Phase 3e post-merge steps were run against prod (time spine table, `mf list
-  metrics`, `mf query` smoke test)
+- ✅ Phase 3d full-refresh baseline confirmed run against prod 2026-07-08 (`dbt run --select
+  fct_orders fct_payments fct_returns --full-refresh --target prod` — PASS=3 ERROR=0, run
+  inside the VS Code Dev Container, not the Windows host — dbt/mf are only installed there)
+- ✅ Phase 3e post-merge steps confirmed run against prod 2026-07-08: `metricflow_time_spine`
+  table built, `mf list metrics` shows all 8 metrics, `mf query --metrics revenue --group-by
+  metric_time__week` smoke test returns data. `mf` has no `--target` flag — target is set via
+  `DBT_TARGET=prod` env var instead.
 - Snowflake Semantic Views publishing — blocked on missing `dbt_semantic_view` package;
   revisit if/when it lands on the dbt Hub index
 - Persistent dbt docs hosting (GitHub Pages / S3 / dbt Cloud) instead of per-run artifact download
@@ -141,7 +144,95 @@ the user still wants it before diving into Phase 4 CDC work.
 
 ## Current Phase
 
-**Phase 4 — CDC Ingestion (next)**
+**Phase 4 — CDC Ingestion (4d next)**
+
+### 2026-07-08 — Phase 4c executed and validated live, plus a real offset-commit bug (same session)
+
+Built and validated the CDC consumer + Snowflake MERGE end-to-end against the live trial account,
+driven by the Snowflake trial's 4-day-remaining deadline. PR branch: `feature/phase-4c-cdc-consumer-snowflake`.
+
+**Live Snowflake migration applied** (`snowflake_setup/setup.sql`, new "PHASE 4C MIGRATION"
+section, run against the live trial account): `_cdc_loaded_at TIMESTAMP_TZ` added to `orders`,
+`order_items`, `payments` (idempotent `ADD COLUMN IF NOT EXISTS` — `CREATE TABLE IF NOT EXISTS`
+doesn't retroactively add columns to tables that already exist from the Phase 2 bulk load); new
+`_cdc_dead_letter` table for malformed/unparseable events.
+
+**New: `scripts/cdc_consumer_snowflake.py`** — `confluent-kafka` + `AvroDeserializer` consumer,
+fixed group ID `cdc-snowflake-consumer`, `enable.auto.commit=False` with manual commits issued
+only after a row is durably MERGEd (or dead-lettered) — replay-safe by construction since every
+write is a MERGE keyed on PK. Handles Debezium `c`/`r`/`u` as upserts, `d` as an explicit no-op
+(no hard deletes exist in this schema per the 4a/4b erratum), anything unrecognized as a
+dead-letter case. Column lists per table match `RAW.retail.*` exactly, not the Postgres source —
+`orders.first_event_at` (in Postgres, per ADR from Phase 1) has no RAW counterpart and is
+deliberately dropped rather than merged.
+
+**Real bug found and fixed: `consumer.commit(msg)` defaults to asynchronous in confluent-kafka.**
+First live test reported 186 successful merges, but only the `payments` table's rows actually
+persisted — `orders`/`order_items` merges succeeded in-process but their offset commits never
+reached `__consumer_offsets` before the process exited, so a restart replayed (or lost visibility
+into) that progress. Fixed by passing `asynchronous=False` to every `consumer.commit()` call —
+correctness-appropriate for a pipeline this size (a few thousand messages), not just a workaround.
+Confirmed via `kafka-consumer-groups --describe` before/after the fix.
+
+**Full CDC backlog drained across three consumer runs** (~2,484 messages accumulated from
+Phase 4a/4b testing — orders 622, order_items 1,239, payments 622, all now at lag 0): 1,120 +
+781 + 582 merged, **zero dead-lettered** across the entire drain. Snowflake counts confirmed:
+427 new/updated rows each in `orders` and `payments`, 1,239 in `order_items`, all stamped with
+`_cdc_loaded_at`.
+
+**Deliverable confirmed:** `dbt run --select fct_orders+ --target prod` picked up 166 rows into
+`fct_orders` and 4 into `fct_returns` **incrementally, with no full-refresh** — the actual Phase
+4c success criterion from `SPEC.md`.
+
+**New: `scripts/validate_cdc_reconciliation.py` + `notebooks/04_cdc_reconciliation.ipynb`**
+(numbered 04, not 02 as `SPEC.md`'s Phase 4c planning text says — 02 and 03 were claimed by the
+Schema Registry and Avro producer notebooks shipped the day after that plan was written; noted
+directly in the script's docstring). Diffs Snowflake `RAW.retail.orders.order_state` against
+Postgres `order_events`'s last-known-state (a CDC-independent oracle — `order_events` is
+deliberately excluded from `dbz_publication`). **Result: 900 orders compared, 0 mismatches.**
+
+**Two real findings surfaced by reconciliation, not bugs in this session's code:**
+1. **705 of 900 orders are `MISSING_IN_SNOWFLAKE`** — expected, not a drop. Phase 4b's connector
+   uses `snapshot.mode=never`, so it only streams changes from registration onward; it never
+   backfills Postgres rows that existed before the replication slot was created. Every order
+   touched by the pipeline *after* connector registration round-tripped correctly (0 mismatches);
+   the 705 predate it. There is no bulk-backfill step for Postgres's current dataset into
+   Snowflake `RAW.retail.*` (the existing 200K-row Phase 2 bulk load is a *different* simulator
+   dataset with different `order_id`s) — a real gap if Phase 4d or later work needs a complete
+   Snowflake mirror, not just forward-looking CDC.
+2. **Lag stats are misleading on this dataset and now documented as such** (module docstring +
+   report output + notebook caveat): `order_events.event_timestamp` is *simulated* business time
+   (can be years from wall-clock "now" for historically-bootstrapped orders), while
+   `_cdc_loaded_at` is real wall-clock time. Subtracting one from the other only measures real
+   pipeline latency for orders created via `--stream` mode; on this mixed dataset the aggregate
+   (mean ~247,187s) is dominated by simulated-vs-real clock skew, not the pipeline. Confirmed via
+   direct inspection: `min`/`median` (~1,300–1,900s) look like plausible real stream-mode lag;
+   `p95`/`max` (~601,000s ≈ 7 days) are historical-order artifacts.
+
+**Small refactors along the way:** extracted `scripts/avro_utils.py` (`simplify_avro_value`,
+shared by `cdc_tail.py` and the new consumer), `scripts/env_utils.py` (`.env` loader, shared by
+`register_debezium_connector.py` and the new scripts), and `scripts/snowflake_utils.py`
+(connection config, shared by the consumer and reconciliation script) — `cdc_tail.py` and
+`register_debezium_connector.py` updated to use the shared versions instead of their own copies.
+
+**Docs fixed:** `.agents/pipeline-engineer.md` (and derived `.opencode/prompts/pipeline-engineer.md`)
+still listed `returns`/`inventory` in "Tables in CDC Scope" and referenced a nonexistent
+`simulator/schema.sql` — both stale since the Phase 4a/4b erratum already corrected this
+elsewhere; fixed in both files. `.env.example`/`.env` gained Snowflake account/user/role/
+warehouse/database/schema vars — `SNOWFLAKE_PASSWORD` deliberately **not** stored in either,
+export it in-shell same as running dbt against `prod`. `scripts/requirements.txt` gained
+`snowflake-connector-python` and `psycopg2-binary`.
+
+**No new ADRs** — the async-commit fix and `snapshot.mode=never` backfill gap are implementation
+findings, not architectural decisions. ADR-005, ADR-006, ADR-018, ADR-019, ADR-024 all still
+active and unchanged.
+
+**Next:** Phase 4d — schema evolution exercise against the live `orders` table (the teaching
+notebooks from 2026-07-02 covered the mechanics on a scratch topic; 4d is the real exercise
+against the table this session's consumer now actively writes to). Consider whether the
+pre-connector-registration backfill gap (finding #1 above) needs a scoped fix first — it doesn't
+block 4d's schema-evolution mechanics, but leaves `RAW.retail.orders` incomplete relative to
+Postgres's current dataset.
 
 ### 2026-07-02 — Two new teaching notebooks + a Phase 4d plan correction
 

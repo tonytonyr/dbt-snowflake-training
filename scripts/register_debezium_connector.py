@@ -17,24 +17,11 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from env_utils import REPO_ROOT, load_env
+
 TEMPLATE_PATH = REPO_ROOT / "docker" / "connectors" / "retail-postgres-source.json"
 CONNECT_URL = "http://localhost:8083"
-
-
-def _load_env(path: Path) -> dict[str, str]:
-    env: dict[str, str] = {}
-    if not path.exists():
-        return env
-    for line in path.read_text().splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, _, value = stripped.partition("=")
-        env[key.strip()] = value.strip()
-    return env
 
 
 def _substitute(template: str, env: dict[str, str]) -> str:
@@ -48,7 +35,7 @@ def _substitute(template: str, env: dict[str, str]) -> str:
 
 
 def register() -> None:
-    env = _load_env(REPO_ROOT / ".env")
+    env = load_env()
     config = json.loads(_substitute(TEMPLATE_PATH.read_text(), env))
     name = config["name"]
 
