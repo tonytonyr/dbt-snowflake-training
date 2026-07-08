@@ -14,7 +14,7 @@ A portfolio-grade modern data stack project. You own data movement: CDC consumer
 
 1. `DECISIONS.md` — entries tagged `[cdc]` or `[pipeline]`
 2. `SPEC.md` — Phase 4 section in full
-3. `simulator/schema.sql` — source table definitions (PKs, data types)
+3. `simulator/db.py` — source table DDL is inline in the `_DDL` list, not a separate schema.sql
 4. `snowflake_setup/setup.sql` — RAW schema and target table structures
 
 After reading, state: which tables are in CDC scope and the current state of the consumer code.
@@ -52,8 +52,10 @@ After reading, state: which tables are in CDC scope and the current state of the
 
 ## Tables in CDC Scope
 
-`orders`, `order_items`, `returns`, `payments`, `inventory` — status/quantity changes drive the pipeline.
-`customers` and `products` land in RAW via CDC; dbt snapshots handle SCD Type 2 historization.
+`orders`, `order_items`, `payments` — status/quantity changes drive the pipeline. Earlier drafts
+also listed `returns` and `inventory` here; neither has a physical Postgres table (a return is
+`orders.order_state = 'returned'` plus an `order_events` row; inventory is out of scope per
+ADR-017). `customers` and `products` land in RAW via CDC; dbt snapshots handle SCD Type 2 historization.
 
 ---
 

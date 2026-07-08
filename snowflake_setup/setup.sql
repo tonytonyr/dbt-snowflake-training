@@ -291,3 +291,37 @@ CREATE STAGE IF NOT EXISTS stg_parquet
 CREATE STAGE IF NOT EXISTS stg_parquet_hive
     FILE_FORMAT = ff_parquet_hive
     COMMENT     = 'Staging area for Hive-partitioned Parquet (order_events, payment_events)';
+
+
+-- =============================================================================
+-- 8. PHASE 4C MIGRATION — CDC bookkeeping
+-- =============================================================================
+-- Run once against the live trial account, in addition to the CREATE TABLE IF
+-- NOT EXISTS statements above — those don't retroactively add columns to
+-- tables that already exist from the Phase 2 bulk load. ADD COLUMN IF NOT
+-- EXISTS is idempotent on rerun, so this section is safe to replay.
+
+USE ROLE LOADER;
+USE WAREHOUSE LOADING_WH;
+USE DATABASE RAW;
+USE SCHEMA RETAIL;
+
+-- Every CDC-consumer MERGE stamps this column. Used by the reconciliation
+-- lag check (Snowflake _cdc_loaded_at minus Postgres order_events.event_timestamp).
+ALTER TABLE orders      ADD COLUMN IF NOT EXISTS _cdc_loaded_at TIMESTAMP_TZ;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS _cdc_loaded_at TIMESTAMP_TZ;
+ALTER TABLE payments    ADD COLUMN IF NOT EXISTS _cdc_loaded_at TIMESTAMP_TZ;
+
+-- Malformed/unparseable CDC events land here instead of being silently
+-- dropped (Pipeline Engineer behavioral rule).
+CREATE TABLE IF NOT EXISTS _cdc_dead_letter (
+    id              STRING       NOT NULL DEFAULT UUID_STRING(),
+    topic           STRING       NOT NULL,
+    kafka_partition NUMBER       NOT NULL,
+    kafka_offset    NUMBER       NOT NULL,
+    error_message   STRING       NOT NULL,
+    raw_key         STRING,
+    raw_value       STRING,
+    received_at     TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+    PRIMARY KEY (id)
+);

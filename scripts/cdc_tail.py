@@ -21,6 +21,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from avro_utils import simplify_avro_value as _simplify
 from confluent_kafka import Consumer
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from confluent_kafka.schema_registry.avro import AvroDeserializer
@@ -31,35 +32,6 @@ SCHEMA_REGISTRY_URL = "http://localhost:8081"
 TOPICS = ["retail.public.orders", "retail.public.order_items", "retail.public.payments"]
 
 _OP_LABELS = {"c": "CREATE", "u": "UPDATE", "d": "DELETE", "r": "SNAPSHOT"}
-
-# Avro primitive/logical type names that show up as the wrapper key of a
-# nullable-field union, e.g. {"boolean": false} for a nullable BOOLEAN column.
-_AVRO_PRIMITIVE_NAMES = {
-    "null", "boolean", "int", "long", "float", "double", "string", "bytes",
-}
-
-
-def _simplify(value: Any) -> Any:  # noqa: ANN401
-    """Unwrap Avro union-of-named-type wrappers into plain values.
-
-    The Avro deserializer represents a union field (nullable columns, or the
-    before/after row itself, which is a union of null and a named Record) as a
-    single-key dict: {"boolean": False} or {"retail.public.orders.Value": {...}}.
-    Recursively unwrap anything that looks like one of those wrappers so the
-    printed output reads as plain JSON instead of exposing the union encoding.
-    """
-    if isinstance(value, dict):
-        if len(value) == 1:
-            (only_key, only_val), = value.items()
-            looks_like_union_wrapper = (
-                "." in only_key or only_key in _AVRO_PRIMITIVE_NAMES
-            )
-            if looks_like_union_wrapper:
-                return _simplify(only_val)
-        return {k: _simplify(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_simplify(v) for v in value]
-    return value
 
 
 def _diff(before: dict | None, after: dict | None) -> dict[str, tuple[Any, Any]]:

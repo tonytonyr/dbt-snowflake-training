@@ -3,3 +3,5 @@
 # and retail_analytics/requirements.txt — this tooling isn't part of either
 # component, it operates on the Kafka/Schema Registry/Snowflake boundary between them.
 confluent-kafka[avro,schemaregistry]>=2.3.0
+snowflake-connector-python>=3.6.0
+psycopg2-binary>=2.9.9
