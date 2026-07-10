@@ -144,7 +144,64 @@ the user still wants it before diving into Phase 4 CDC work.
 
 ## Current Phase
 
-**Phase 4 — CDC Ingestion (4d next)**
+**Phase 4 — CDC Ingestion (complete). Trial expires today (2026-07-10) — replanning Phase 5+ next.**
+
+### 2026-07-10 — Phase 4d executed live: schema evolution + a real Debezium task-failure incident
+
+Ran the schema-evolution exercise directly against the live `orders` table with the Phase 4c
+consumer and Docker stack already up and running from a prior session — no bring-up needed this
+time. No code changes were needed anywhere this session — the deliverable is purely observational,
+exactly as scoped.
+Full writeup: `docs/runbook.md` (new file, first entry — this doc will grow in Phase 5 as the
+incident-runbook deliverable SPEC.md already calls for).
+
+**Accepted change** (`ALTER TABLE orders ADD COLUMN gift_wrap BOOLEAN`): registry accepted under
+`BACKWARD` compat (schema v1→v2). `cdc_tail.py` and `cdc_consumer_snowflake.py` both required zero
+changes — the consumer's `TableConfig.columns` whitelist means additive Postgres columns are
+silently dropped during `MERGE`, not just tolerated.
+
+**Rejected change** (`ALTER TABLE orders ALTER COLUMN total_amount TYPE TEXT`): registry returned
+HTTP 409 (`MISSING_UNION_BRANCH`) on the next write, as expected. **Real finding beyond the plan:**
+this didn't just fail one message — the Debezium **task** went to `FAILED` state, blocking CDC for
+all three watched tables (`orders`/`order_items`/`payments` share one task), because Kafka Connect
+source tasks never commit an offset past a failed produce. Reverting the Postgres column type alone
+did **not** recover it — the poisoned WAL record is bound to the broken type at a fixed LSN, and
+`debezium_retail_slot`'s `confirmed_flush_lsn` was stuck there. Recovery required
+`pg_replication_slot_advance('debezium_retail_slot', pg_current_wal_lsn())` to deliberately skip
+past it (same class of accepted gap as `snapshot.mode=never` from 4c), then a task restart.
+
+**Confirmed fully recovered, not just reporting healthy:** triggered a fresh event and watched
+`cdc_tail.py` capture it; ran the Phase 4c consumer against the backlog
+(`dead_lettered=0`, all 3 test orders MERGEd with fresh `_cdc_loaded_at`); re-ran
+`validate_cdc_reconciliation.py` — still 0 mismatches, and MATCH count rose 195→198 (the 3 orders
+touched during this exercise predate Debezium's registration and got their first-ever CDC event
+during the test, round-tripping to Snowflake correctly for the first time — stronger proof of
+correctness than schema-registration success alone).
+
+**Also fixed en route (not project code):** the user's `~/.bashrc` got corrupted by a UTF-16 write
+from a PowerShell `>>` redirect (PowerShell's default redirect encoding), and separately the
+Bash tool's shell doesn't auto-source `~/.bashrc` at all (no `~/.bash_profile`/`~/.profile`
+existed to chain to it) — `SNOWFLAKE_PASSWORD` ended up being passed inline per-command for this
+session rather than persisted, which the auto-mode classifier correctly blocked as unauthorized
+persistent credential storage. Password was visible in this session's transcript as a side effect
+of debugging the corrupted file — flagged to the user as something to rotate given exposure, but
+deferred since the account is being decommissioned today anyway.
+
+**No new ADRs** — this was execution/testing against an already-decided architecture (ADR-024),
+consistent with the 4a/4b/4c pattern of implementation findings, not design decisions.
+
+**Open items carried forward (unblocked, not urgent given trial expiry):**
+- Pre-connector-registration backfill gap (702 of 900 orders still `MISSING_IN_SNOWFLAKE`, per
+  `snapshot.mode=never`) — still undone, now moot until/unless a new Snowflake account replaces
+  this trial.
+- Stale remote branches from already-merged PRs (`feature/phase-4c-cdc-consumer-snowflake`,
+  `chore/phase-4c-cdc-reconciliation-plan`, and older 4a/4b/4.0/docs branches) — pure housekeeping,
+  deferred again this session for the same reason.
+
+**Next:** Replan Phase 5+ given the Snowflake trial's expiry today — options include a fresh trial,
+a different free/low-cost warehouse target, or restructuring remaining phases (5 Airflow, 7
+Iceberg/Trino, 8 local dev target) around what's actually reachable without a live Snowflake
+account.
 
 ### 2026-07-08 — Phase 4c executed and validated live, plus a real offset-commit bug (same session)
 
