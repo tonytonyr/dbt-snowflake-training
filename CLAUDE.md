@@ -190,13 +190,17 @@ deferred since the account is being decommissioned today anyway.
 **No new ADRs** — this was execution/testing against an already-decided architecture (ADR-024),
 consistent with the 4a/4b/4c pattern of implementation findings, not design decisions.
 
+**Phase 4 closed out same session:** PR #37 merged (squash), local `main` synced. `git fetch
+--prune` revealed all previously-flagged stale branches (`feature/phase-4c-cdc-consumer-snowflake`,
+`chore/phase-4c-cdc-reconciliation-plan`, and the older 4a/4b/4.0/docs branches) were already
+deleted server-side (branch-protection's delete-on-merge), just stale locally — repo is now down
+to a single `main` branch, local and remote. That housekeeping item, deferred across three prior
+sessions, is resolved as a side effect rather than needing dedicated cleanup work.
+
 **Open items carried forward (unblocked, not urgent given trial expiry):**
 - Pre-connector-registration backfill gap (702 of 900 orders still `MISSING_IN_SNOWFLAKE`, per
   `snapshot.mode=never`) — still undone, now moot until/unless a new Snowflake account replaces
   this trial.
-- Stale remote branches from already-merged PRs (`feature/phase-4c-cdc-consumer-snowflake`,
-  `chore/phase-4c-cdc-reconciliation-plan`, and older 4a/4b/4.0/docs branches) — pure housekeeping,
-  deferred again this session for the same reason.
 
 **Next:** Replan Phase 5+ given the Snowflake trial's expiry today — options include a fresh trial,
 a different free/low-cost warehouse target, or restructuring remaining phases (5 Airflow, 7
